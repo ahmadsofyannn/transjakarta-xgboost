@@ -1,16 +1,16 @@
-import pickle
-
-import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+from xgboost import XGBRegressor
 
 st.set_page_config(
     page_title="TransJakarta Density Forecast",
     layout="centered",
 )
 
-MODEL_PATH = "density_model.pkl"
 DATA_PATH = "density_data.csv"
 
 FEATURE_COLS = [
@@ -27,6 +27,8 @@ FEATURE_COLS = [
     "stopStartSeq",
 ]
 
+CATEGORICAL_COLS = ["tapInStopsName"]
+
 HARI_MAP = {
     0: "Senin",
     1: "Selasa",
@@ -37,14 +39,15 @@ HARI_MAP = {
     6: "Minggu",
 }
 
-
-@st.cache_resource(show_spinner="Memuat model density_model.pkl...")
-def load_model(path: str):
-    try:
-        return joblib.load(path)
-    except Exception:
-        with open(path, "rb") as f:
-            return pickle.load(f)
+TARGET_CANDIDATES = [
+    "density",
+    "kepadatan",
+    "passenger_density",
+    "tapInCount",
+    "tap_in_count",
+    "target",
+    "y",
+]
 
 
 @st.cache_data(show_spinner="Memuat data halte...")
@@ -56,7 +59,64 @@ def load_stop_data(path: str) -> pd.DataFrame:
         df["stopStartSeq"] = 0
     if "direction" not in df.columns:
         df["direction"] = 0.0
+    if "isWeekend" not in df.columns and "tapInDayOfWeek" in df.columns:
+        df["isWeekend"] = df["tapInDayOfWeek"].isin([5, 6]).astype(int)
     return df
+
+
+def detect_target_col(df: pd.DataFrame, active_features: list[str]) -> str | None:
+    for col in TARGET_CANDIDATES:
+        if col in df.columns and col not in active_features:
+            return col
+    numeric_cols = [
+        c for c in df.select_dtypes(include=[np.number]).columns if c not in active_features
+    ]
+    return numeric_cols[-1] if numeric_cols else None
+
+
+@st.cache_resource(show_spinner="Melatih model XGBoost dari density_data.csv...")
+def train_model_from_csv(df: pd.DataFrame):
+    active_features = [c for c in FEATURE_COLS if c in df.columns]
+    target_col = detect_target_col(df, active_features)
+    if not target_col:
+        raise ValueError("Kolom target kepadatan tidak ditemukan di density_data.csv.")
+
+    train_df = df.dropna(subset=active_features + [target_col]).copy()
+    X = train_df[active_features]
+    y = pd.to_numeric(train_df[target_col], errors="coerce")
+    valid_mask = y.notna()
+    X = X.loc[valid_mask]
+    y = y.loc[valid_mask]
+
+    cat_cols = [c for c in CATEGORICAL_COLS if c in active_features]
+    num_cols = [c for c in active_features if c not in cat_cols]
+
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("cat", OneHotEncoder(handle_unknown="ignore"), cat_cols),
+            ("num", "passthrough", num_cols),
+        ],
+        remainder="drop",
+    )
+
+    regressor = XGBRegressor(
+        n_estimators=150,
+        max_depth=6,
+        learning_rate=0.1,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        random_state=42,
+        n_jobs=-1,
+    )
+
+    pipeline = Pipeline(
+        steps=[
+            ("prep", preprocessor),
+            ("model", regressor),
+        ]
+    )
+    pipeline.fit(X, y)
+    return pipeline, active_features, target_col
 
 
 def get_density_label(val: float) -> str:
@@ -70,18 +130,18 @@ def get_density_label(val: float) -> str:
 st.title("Prediksi Kepadatan Penumpang TransJakarta")
 
 try:
-    model = load_model(MODEL_PATH)
-except FileNotFoundError:
-    st.error(f"File `{MODEL_PATH}` tidak ditemukan di folder proyek.")
-    st.stop()
-except Exception as e:
-    st.error(f"Gagal memuat `{MODEL_PATH}`: {e}")
-    st.stop()
-
-try:
     df = load_stop_data(DATA_PATH)
 except FileNotFoundError:
     st.error(f"File `{DATA_PATH}` tidak ditemukan di folder proyek.")
+    st.stop()
+except Exception as e:
+    st.error(f"Gagal memuat `{DATA_PATH}`: {e}")
+    st.stop()
+
+try:
+    model, active_features, target_col = train_model_from_csv(df)
+except Exception as e:
+    st.error(f"Gagal melatih model dari `{DATA_PATH}`: {e}")
     st.stop()
 
 stop_summary = (
@@ -138,7 +198,6 @@ with col3:
         index=0,
     )
 
-# Nilai otomatis di belakang layar untuk fitur yang tidak ditampilkan di UI
 is_weekend = 1 if day_of_week in (5, 6) else 0
 lat = float(stop_info["lat"])
 lon = float(stop_info["lon"])
@@ -146,7 +205,7 @@ direction = float(stop_info["default_dir"])
 stop_start_seq = int(stop_info["default_seq"])
 
 if st.button("Prediksi Kepadatan", type="primary", use_container_width=True):
-    input_df = pd.DataFrame([{
+    row_data = {
         "tapInYear": int(tap_year),
         "tapInMonth": int(tap_month),
         "tapInDate": int(tap_date),
@@ -158,7 +217,8 @@ if st.button("Prediksi Kepadatan", type="primary", use_container_width=True):
         "tapInStopsLon": lon,
         "direction": direction,
         "stopStartSeq": stop_start_seq,
-    }])[FEATURE_COLS]
+    }
+    input_df = pd.DataFrame([{k: row_data[k] for k in active_features}])
 
     try:
         pred_val = float(np.clip(model.predict(input_df)[0], 0.0, None))
@@ -166,20 +226,13 @@ if st.button("Prediksi Kepadatan", type="primary", use_container_width=True):
         st.success(f"**Estimasi Kepadatan: {pred_val:.2f}** — Kategori: **{status}**")
 
         hours = list(range(5, 22))
-        profile_df = pd.DataFrame([{
-            "tapInYear": int(tap_year),
-            "tapInMonth": int(tap_month),
-            "tapInDate": int(tap_date),
-            "tapInHour": h,
-            "tapInDayOfWeek": int(day_of_week),
-            "isWeekend": int(is_weekend),
-            "tapInStopsName": str(selected_stop),
-            "tapInStopsLat": lat,
-            "tapInStopsLon": lon,
-            "direction": direction,
-            "stopStartSeq": stop_start_seq,
-        } for h in hours])[FEATURE_COLS]
+        profile_rows = []
+        for h in hours:
+            r = dict(row_data)
+            r["tapInHour"] = h
+            profile_rows.append({k: r[k] for k in active_features})
 
+        profile_df = pd.DataFrame(profile_rows)
         profile_df["Prediksi"] = np.clip(model.predict(profile_df), 0.0, None)
         st.subheader(f"Profil Prediksi per Jam — {selected_stop}")
         st.line_chart(profile_df.set_index("tapInHour")["Prediksi"])
