@@ -1,3 +1,4 @@
+import datetime
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -28,16 +29,6 @@ FEATURE_COLS = [
 ]
 
 CATEGORICAL_COLS = ["tapInStopsName"]
-
-HARI_MAP = {
-    0: "Senin",
-    1: "Selasa",
-    2: "Rabu",
-    3: "Kamis",
-    4: "Jumat",
-    5: "Sabtu",
-    6: "Minggu",
-}
 
 TARGET_CANDIDATES = [
     "density",
@@ -176,7 +167,7 @@ default_month = (
     else 4
 )
 
-col1, col2, col3 = st.columns(3)
+col1, col2 = st.columns(2)
 with col1:
     tap_year = st.number_input("Tahun", min_value=2020, max_value=2030, value=default_year, step=1)
     tap_month = st.number_input("Bulan", min_value=1, max_value=12, value=default_month, step=1)
@@ -190,15 +181,14 @@ with col2:
         index=8,
     )
 
-with col3:
-    day_of_week = st.selectbox(
-        "Hari",
-        options=list(HARI_MAP.keys()),
-        format_func=lambda d: HARI_MAP[d],
-        index=0,
-    )
+try:
+    valid_date = datetime.date(int(tap_year), int(tap_month), int(tap_date))
+    day_of_week = valid_date.weekday()
+    is_weekend = 1 if day_of_week in (5, 6) else 0
+except ValueError:
+    st.warning("Kombinasi Tahun, Bulan, dan Tanggal tidak valid pada kalender.")
+    st.stop()
 
-is_weekend = 1 if day_of_week in (5, 6) else 0
 lat = float(stop_info["lat"])
 lon = float(stop_info["lon"])
 direction = float(stop_info["default_dir"])
