@@ -1,8 +1,13 @@
+# Python virtual environment & cache
+.venv/
 __pycache__/
 *.py[cod]
-.venv/
-venv/
+*$py.class
+
+# Environment variables & secrets
 .env
+.env.*
+
+# OS & editor clutter
 .DS_Store
-*.csv
-!data/density_summary.csv
+Thumbs.db
