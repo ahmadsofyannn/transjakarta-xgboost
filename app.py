@@ -214,17 +214,5 @@ if st.button("Prediksi Kepadatan", type="primary", use_container_width=True):
         pred_val = float(np.clip(model.predict(input_df)[0], 0.0, None))
         status = get_density_label(pred_val)
         st.success(f"**Estimasi Kepadatan: {pred_val:.2f}** — Kategori: **{status}**")
-
-        hours = list(range(5, 22))
-        profile_rows = []
-        for h in hours:
-            r = dict(row_data)
-            r["tapInHour"] = h
-            profile_rows.append({k: r[k] for k in active_features})
-
-        profile_df = pd.DataFrame(profile_rows)
-        profile_df["Prediksi"] = np.clip(model.predict(profile_df), 0.0, None)
-        st.subheader(f"Profil Prediksi per Jam — {selected_stop}")
-        st.line_chart(profile_df.set_index("tapInHour")["Prediksi"])
     except Exception as e:
         st.error(f"Terjadi error saat melakukan prediksi: {e}")
